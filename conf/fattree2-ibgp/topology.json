@@ -1,0 +1,128 @@
+{
+    "routers": [
+        {
+            "idx": 1,
+            "bgpid": "10.1.1.0",
+            "bgp_as": 65000,
+            "neighbors": [
+                {
+                    "self_ip": "169.254.1.1",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.2",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65002,
+                    "peeridx": 2,
+                    "ifname": "eth1to2",
+                    "peerifname": "eth2to1"
+                }
+            ],
+            "networks": [
+                "11.1.1.0"
+            ]
+        },
+        {
+            "idx": 2,
+            "bgpid": "10.1.1.1",
+            "bgp_as": 65002,
+            "neighbors": [
+                {
+                    "self_ip": "169.254.1.2",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.1",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65000,
+                    "peeridx": 1,
+                    "ifname": "eth2to1",
+                    "peerifname": "eth1to2"
+                },
+                {
+                    "self_ip": "169.254.1.9",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.10",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65004,
+                    "peeridx": 5,
+                    "ifname": "eth2to5",
+                    "peerifname": "eth5to2"
+                }
+            ],
+            "networks": []
+        },
+        {
+            "idx": 3,
+            "bgpid": "10.1.1.2",
+            "bgp_as": 65001,
+            "neighbors": [
+                {
+                    "self_ip": "169.254.1.5",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.6",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65003,
+                    "peeridx": 4,
+                    "ifname": "eth3to4",
+                    "peerifname": "eth4to3"
+                }
+            ],
+            "networks": [
+                "11.1.2.0"
+            ]
+        },
+        {
+            "idx": 4,
+            "bgpid": "10.1.1.3",
+            "bgp_as": 65003,
+            "neighbors": [
+                {
+                    "self_ip": "169.254.1.6",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.5",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65001,
+                    "peeridx": 3,
+                    "ifname": "eth4to3",
+                    "peerifname": "eth3to4"
+                },
+                {
+                    "self_ip": "169.254.1.13",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.14",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65004,
+                    "peeridx": 5,
+                    "ifname": "eth4to5",
+                    "peerifname": "eth5to4"
+                }
+            ],
+            "networks": []
+        },
+        {
+            "idx": 5,
+            "bgpid": "10.1.1.4",
+            "bgp_as": 65004,
+            "neighbors": [
+                {
+                    "self_ip": "169.254.1.10",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.9",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65002,
+                    "peeridx": 2,
+                    "ifname": "eth5to2",
+                    "peerifname": "eth2to5"
+                },
+                {
+                    "self_ip": "169.254.1.14",
+                    "selfip_prefixlen": 30,
+                    "neighbor_ip": "169.254.1.13",
+                    "peerip_prefixlen": 30,
+                    "remote_as": 65003,
+                    "peeridx": 4,
+                    "ifname": "eth5to4",
+                    "peerifname": "eth4to5"
+                }
+            ],
+            "networks": []
+        }
+    ]
+}

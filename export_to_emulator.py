@@ -1,0 +1,219 @@
+"""
+export_to_emulator.py
+
+将 Batfish 计算得到的路由表重写为 emulator 可接收的格式，并支持保存为文件或通过 HTTP POST 发送给 emulator。
+
+用法示例：
+from export_to_emulator import export_routes
+export_routes(df, out_path='./exported_routes.json', fmt='json', area=0, emulator_url=None)
+"""
+import json
+from typing import Optional
+import os
+import json as _json
+
+
+def df_to_emulator_routes(df, area: int = 0):
+    """将 Batfish 的 routes DataFrame 转换为通用路由字典列表。
+
+    期望的输入 DataFrame 包含列名至少包含 `Network` 和 `Next_Hop_IP`。
+    对于缺失字段会做容错处理。
+    """
+    routes = []
+    if df is None or df.empty:
+        return routes
+
+    for _, row in df.iterrows():
+        network = row.get('Network') if 'Network' in row else row.get('Prefix') if 'Prefix' in row else None
+        next_hop = row.get('Next_Hop_IP') if 'Next_Hop_IP' in row else row.get('NextHop') if 'NextHop' in row else None
+        status = row.get('Status') if 'Status' in row else None
+
+        # 基本字段
+        r = {
+            'network': str(network) if network is not None else None,
+            'next_hop': str(next_hop) if next_hop is not None else None,
+            'status': str(status) if status is not None else None,
+            'area': area,
+            'orig_protocol': 'BGP',
+            'redistributed_as': 'OSPF'
+        }
+        routes.append(r)
+    return routes
+
+
+def save_routes_json(routes, out_path: str):
+    with open(out_path, 'w') as f:
+        json.dump(routes, f, indent=2)
+
+
+def save_routes_jsonl(routes, out_path: str):
+    with open(out_path, 'w') as f:
+        for r in routes:
+            f.write(json.dumps(r, ensure_ascii=False) + '\n')
+
+
+def save_routes_cli(routes, out_path: str):
+    """把路由保存为简单的 CLI 命令，以便 emulator 或手工导入。
+
+    这里采用通用的命令格式：
+    redistribute route <network> via <next_hop> area <area>
+    """
+    with open(out_path, 'w') as f:
+        for r in routes:
+            net = r.get('network') or '<unknown>'
+            nh = r.get('next_hop') or '0.0.0.0'
+            area = r.get('area', 0)
+            line = f"redistribute route {net} via {nh} area {area}\n"
+            f.write(line)
+
+
+def load_topology(topology_path: str):
+    with open(topology_path, 'r') as f:
+        data = _json.load(f)
+    # build mappings
+    ip_to_idx = {}
+    idx_to_router = {}
+    for r in data.get('routers', []):
+        idx = r.get('idx')
+        idx_to_router[idx] = r
+        # collect self IPs from neighbors entries or explicit fields
+        if 'bgpid' in r:
+            pass
+        for n in r.get('neighbors', []):
+            self_ip = n.get('self_ip')
+            if self_ip:
+                ip_to_idx[self_ip] = idx
+    return {'ip_to_idx': ip_to_idx, 'idx_to_router': idx_to_router, 'raw': data}
+
+
+def generate_frr_configs(routes, topology_path: str, out_dir: Optional[str] = None, frr_targets: Optional[list] = None):
+    """根据 topology.json 把 routes 写成每台节点的 FRR 配置（静态路由 + ospf redistribute static）。
+
+    - topology_path: path to topology.json
+    - out_dir: 输出目录，默认为 topology_path 的 configs 子目录
+    返回写入的文件列表
+    """
+    topo = load_topology(topology_path)
+    ip_to_idx = topo['ip_to_idx']
+    idx_to_router = topo['idx_to_router']
+
+    base_dir = out_dir or os.path.join(os.path.dirname(topology_path), 'configs')
+    os.makedirs(base_dir, exist_ok=True)
+
+    per_node_routes = {idx: [] for idx in idx_to_router.keys()}
+    # When frr_targets is provided, only those nodes should be written.
+    if frr_targets:
+        target_set = {int(x) for x in frr_targets}
+    else:
+        target_set = set(idx_to_router.keys())
+
+    # 如果指定了 frr_targets，则把所有导出的 route 都添加到这些 FRR 节点的静态路由
+    if frr_targets:
+        for r in routes:
+            nh = r.get('next_hop')
+            net = r.get('network')
+            area = r.get('area', 0)
+            if not net or not nh:
+                continue
+            for t in frr_targets:
+                if t in per_node_routes:
+                    per_node_routes[t].append({'network': net, 'next_hop': nh, 'area': area})
+        # continue to write configs for all nodes (others get no static routes)
+    else:
+        # 分配静态路由到对应 next_hop 所属节点（默认行为）
+        for r in routes:
+            nh = r.get('next_hop')
+            net = r.get('network')
+            area = r.get('area', 0)
+            if not net or not nh:
+                continue
+            owner = ip_to_idx.get(nh)
+            if owner:
+                per_node_routes[owner].append({'network': net, 'next_hop': nh, 'area': area})
+            else:
+                for idx, router in idx_to_router.items():
+                    per_node_routes[idx].append({'network': net, 'next_hop': nh, 'area': area})
+
+    written = []
+    for idx, routes_list in per_node_routes.items():
+        if idx not in target_set:
+            continue
+        router = idx_to_router[idx]
+        hostname = f"r{idx}"
+        rid = router.get('bgpid') or f"{10+idx}.0.0.0"
+        cfg_lines = []
+        cfg_lines.append('! FRR config generated by export_to_emulator')
+        cfg_lines.append(f'hostname {hostname}')
+        cfg_lines.append('service integrated-vtysh-config')
+        cfg_lines.append('!')
+
+        # interfaces from neighbors
+        for n in router.get('neighbors', []):
+            self_ip = n.get('self_ip')
+            if self_ip:
+                cfg_lines.append(f'interface {n.get("ifname","lo")}')
+                cfg_lines.append(f' ip address {self_ip}/{n.get("selfip_prefixlen",30)}')
+                cfg_lines.append('!')
+
+        # static routes
+        for rr in routes_list:
+            cfg_lines.append(f'ip route {rr["network"]} {rr["next_hop"]}')
+
+        cfg_lines.append('!')
+        cfg_lines.append('router ospf')
+        cfg_lines.append(f' ospf router-id {rid}')
+        # add networks from topology
+        for net in router.get('networks', []) or []:
+            cfg_lines.append(f' network {net}/24 area {router.get("area",0)}')
+        cfg_lines.append(' redistribute static')
+        cfg_lines.append('!')
+
+        out_path = os.path.join(base_dir, f'node_{idx}.conf')
+        with open(out_path, 'w') as f:
+            f.write('\n'.join(cfg_lines))
+        written.append(out_path)
+
+    return written
+
+
+def post_routes_http(routes, url: str):
+    try:
+        import requests
+    except Exception as e:
+        raise RuntimeError('requests 库未安装，无法通过 HTTP 发送：' + str(e))
+
+    headers = {'Content-Type': 'application/json'}
+    resp = requests.post(url, json=routes, headers=headers, timeout=10)
+    resp.raise_for_status()
+    return resp
+
+
+def export_routes(df, out_path: Optional[str] = None, fmt: str = 'json', area: int = 0, emulator_url: Optional[str] = None):
+    """主入口：把 DataFrame 转为 emulator 路由并根据参数导出或发送。
+
+    参数:
+    - df: pandas DataFrame，从 Batfish 的 answer.frame() 得到
+    - out_path: 如果不为 None，则把路由写到此路径（根据 fmt 决定格式）
+    - fmt: 'json' | 'jsonl' | 'cli'
+    - area: OSPF area，用于标记 redistributd 路由的 area
+    - emulator_url: 如果提供，会把路由 POST 到该 URL（JSON body）
+    """
+    routes = df_to_emulator_routes(df, area=area)
+
+    if out_path:
+        if fmt == 'json':
+            save_routes_json(routes, out_path)
+        elif fmt == 'jsonl':
+            save_routes_jsonl(routes, out_path)
+        elif fmt == 'cli':
+            save_routes_cli(routes, out_path)
+        elif fmt == 'frr':
+            # out_path in this case is expected to be the topology.json path
+            return generate_frr_configs(routes, topology_path=out_path)
+        else:
+            raise ValueError('未知的导出格式: ' + str(fmt))
+
+    if emulator_url:
+        return post_routes_http(routes, emulator_url)
+
+    return routes
